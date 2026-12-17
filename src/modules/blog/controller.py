@@ -8,6 +8,7 @@ from fastapi import UploadFile
 
 from src.modules.blog.schema import (
     BlogAdminListParams,
+    BlogPdfImportResponse,
     BlogPostCreate,
     BlogPostExistsResponse,
     BlogPostListResponse,
@@ -23,9 +24,7 @@ class PublicBlogController:
     def __init__(self, service: BlogService) -> None:
         self._service = service
 
-    async def list(
-        self, params: BlogPublicListParams
-    ) -> BlogPostListResponse:
+    async def list(self, params: BlogPublicListParams) -> BlogPostListResponse:
         return await self._service.list_public(params)
 
     async def get_by_slug(self, slug: str) -> BlogPostResponse:
@@ -45,14 +44,10 @@ class AdminBlogController:
     async def get(self, post_id: UUID) -> BlogPostResponse:
         return await self._service.get_admin(post_id)
 
-    async def create(
-        self, payload: BlogPostCreate, *, created_by: UUID
-    ) -> BlogPostResponse:
+    async def create(self, payload: BlogPostCreate, *, created_by: UUID) -> BlogPostResponse:
         return await self._service.create(payload, created_by=created_by)
 
-    async def update(
-        self, post_id: UUID, payload: BlogPostUpdate
-    ) -> BlogPostResponse:
+    async def update(self, post_id: UUID, payload: BlogPostUpdate) -> BlogPostResponse:
         return await self._service.update(post_id, payload)
 
     async def delete(self, post_id: UUID) -> MessageResponse:
@@ -64,10 +59,11 @@ class AdminBlogController:
     async def disable(self, post_id: UUID) -> BlogPostResponse:
         return await self._service.disable(post_id)
 
-    async def upload_cover(
-        self, file: UploadFile, *, owner_id: UUID
-    ) -> StorageUploadResponse:
+    async def upload_cover(self, file: UploadFile, *, owner_id: UUID) -> StorageUploadResponse:
         return await self._service.upload_cover(file, owner_id=owner_id)
+
+    async def import_pdf(self, file: UploadFile) -> BlogPdfImportResponse:
+        return await self._service.import_pdf(file)
 
 
 __all__ = ["AdminBlogController", "PublicBlogController"]
