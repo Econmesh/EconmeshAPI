@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 from uuid import UUID
 
@@ -13,10 +14,12 @@ from src.modules.blog.model import (
     BlogPostDocument,
     BlogPostStatus,
 )
+from src.modules.blog.pdf_import import read_blog_pdf, tiptap_has_text
 from src.modules.blog.repository import BlogPostsRepository
 from src.modules.blog.schema import (
     BlogAdminListParams,
     BlogCoverImageResponse,
+    BlogPdfImportResponse,
     BlogPostCreate,
     BlogPostExistsResponse,
     BlogPostListItem,
@@ -53,10 +56,15 @@ _ALLOWED_NODES = frozenset(
         "tableHeader",
     }
 )
-_ALLOWED_MARKS = frozenset({"bold", "italic", "underline", "strike", "code", "link"})
+_ALLOWED_MARKS = frozenset(
+    {"bold", "italic", "underline", "strike", "code", "link", "textStyle", "highlight"}
+)
 _ALLOWED_MARK_ATTRS = {
     "link": frozenset({"href", "target", "rel", "class"}),
+    "textStyle": frozenset({"color"}),
+    "highlight": frozenset({"color"}),
 }
+_HEX_COLOR = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 _ALLOWED_NODE_ATTRS = {
     "heading": frozenset({"level"}),
     "image": frozenset({"src", "alt", "title"}),
@@ -93,6 +101,11 @@ def sanitize_tiptap_json(content: dict[str, Any] | None) -> dict[str, Any]:
                     ):
                         continue
                     attrs.setdefault("rel", "noopener noreferrer")
+                if mark_type in {"textStyle", "highlight"}:
+                    color = attrs.get("color")
+                    if not isinstance(color, str) or _HEX_COLOR.fullmatch(color) is None:
+                        continue
+                    attrs = {"color": color}
             entry: dict[str, Any] = {"type": mark_type}
             if attrs:
                 entry["attrs"] = attrs
@@ -115,11 +128,14 @@ def sanitize_tiptap_json(content: dict[str, Any] | None) -> dict[str, Any]:
             if node_type == "image":
                 src = filtered.get("src")
                 if not isinstance(src, str) or not (
-                    src.startswith("http://")
-                    or src.startswith("https://")
-                    or src.startswith("/")
+                    src.startswith("http://") or src.startswith("https://") or src.startswith("/")
                 ):
                     return None
+            if node_type == "heading":
+                level = filtered.get("level", 2)
+                if isinstance(level, bool) or not isinstance(level, int) or not 1 <= level <= 6:
+                    level = 2
+                filtered["level"] = level
             if filtered:
                 result["attrs"] = filtered
         marks = _clean_marks(node.get("marks"))
@@ -197,9 +213,7 @@ class BlogService:
     def __init__(self, repository: BlogPostsRepository) -> None:
         self._repo = repository
 
-    async def _unique_slug(
-        self, base: str, *, exclude_id: UUID | None = None
-    ) -> str:
+    async def _unique_slug(self, base: str, *, exclude_id: UUID | None = None) -> str:
         candidate = slugify(base)
         if not await self._repo.slug_exists(candidate, exclude_id=exclude_id):
             return candidate
@@ -230,18 +244,14 @@ class BlogService:
 
         if status is BlogPostStatus.SCHEDULED:
             if publish_at is None:
-                raise ValidationAppError(
-                    "publish_at is required when status is scheduled."
-                )
+                raise ValidationAppError("publish_at is required when status is scheduled.")
             if publish_at <= now:
                 return BlogPostStatus.PUBLISHED, publish_at, now
             return BlogPostStatus.SCHEDULED, publish_at, None
 
         return BlogPostStatus.DRAFT, publish_at, published_at
 
-    async def create(
-        self, payload: BlogPostCreate, *, created_by: UUID
-    ) -> BlogPostResponse:
+    async def create(self, payload: BlogPostCreate, *, created_by: UUID) -> BlogPostResponse:
         status, publish_at, published_at = self._resolve_create_status(
             requested=payload.status,
             publish_at=payload.publish_at,
@@ -310,9 +320,7 @@ class BlogService:
             patch["publish_at"] = data["publish_at"]
 
         if "slug" in data and data["slug"]:
-            patch["slug"] = await self._unique_slug(
-                data["slug"], exclude_id=post_id
-            )
+            patch["slug"] = await self._unique_slug(data["slug"], exclude_id=post_id)
 
         next_status = data.get("status", existing.status)
         if isinstance(next_status, str):
@@ -329,9 +337,7 @@ class BlogService:
                 patch["publish_at"] = now
         elif next_status is BlogPostStatus.SCHEDULED:
             if publish_at is None:
-                raise ValidationAppError(
-                    "publish_at is required when status is scheduled."
-                )
+                raise ValidationAppError("publish_at is required when status is scheduled.")
             if publish_at <= now:
                 patch["status"] = BlogPostStatus.PUBLISHED.value
                 patch["published_at"] = existing.published_at or now
@@ -351,8 +357,7 @@ class BlogService:
             "status" not in data
             and publish_at is not None
             and publish_at > now
-            and existing.status
-            in {BlogPostStatus.DRAFT, BlogPostStatus.SCHEDULED}
+            and existing.status in {BlogPostStatus.DRAFT, BlogPostStatus.SCHEDULED}
         ):
             patch["status"] = BlogPostStatus.SCHEDULED.value
             patch["published_at"] = None
@@ -395,16 +400,12 @@ class BlogService:
         existing = await self._repo.get_by_id(post_id)
         if existing is None:
             raise NotFoundError("Blog post not found.")
-        updated = await self._repo.update(
-            post_id, {"status": BlogPostStatus.DISABLED.value}
-        )
+        updated = await self._repo.update(post_id, {"status": BlogPostStatus.DISABLED.value})
         if updated is None:
             raise NotFoundError("Blog post not found.")
         return _to_response(updated)
 
-    async def list_admin(
-        self, params: BlogAdminListParams
-    ) -> BlogPostListResponse:
+    async def list_admin(self, params: BlogAdminListParams) -> BlogPostListResponse:
         items = await self._repo.list_admin(params)
         total = await self._repo.count_admin(params)
         return BlogPostListResponse(
@@ -415,9 +416,7 @@ class BlogService:
             has_more=(params.page * params.page_size) < total,
         )
 
-    async def list_public(
-        self, params: BlogPublicListParams
-    ) -> BlogPostListResponse:
+    async def list_public(self, params: BlogPublicListParams) -> BlogPostListResponse:
         items = await self._repo.list_public(params)
         total = await self._repo.count_public(params)
         return BlogPostListResponse(
@@ -457,9 +456,16 @@ class BlogService:
             count += 1
         return count
 
-    async def upload_cover(
-        self, file: UploadFile, *, owner_id: UUID
-    ) -> StorageUploadResponse:
+    async def import_pdf(self, file: UploadFile) -> BlogPdfImportResponse:
+        content = sanitize_tiptap_json(await read_blog_pdf(file))
+        if not tiptap_has_text(content):
+            raise ValidationAppError(
+                "The PDF has no extractable text.",
+                code="empty_pdf",
+            )
+        return BlogPdfImportResponse(content=content)
+
+    async def upload_cover(self, file: UploadFile, *, owner_id: UUID) -> StorageUploadResponse:
         extension = extension_from_filename(file.filename or "image.bin")
         storage_key = build_storage_key("blog", owner_id, extension)
         public_url = await upload_image_file(

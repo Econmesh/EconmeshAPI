@@ -95,6 +95,7 @@ from src.modules.blog.controller import AdminBlogController
 from src.modules.blog.deps import build_admin_blog_controller
 from src.modules.blog.schema import (
     BlogAdminListParams,
+    BlogPdfImportResponse,
     BlogPostCreate,
     BlogPostListResponse,
     BlogPostResponse,
@@ -925,6 +926,18 @@ async def upload_blog_cover(
     file: UploadFile = File(...),
 ) -> StorageUploadResponse:
     return await controller.upload_cover(file, owner_id=admin_id)
+
+
+@router.post(
+    "/blog/posts/import-pdf",
+    response_model=BlogPdfImportResponse,
+    summary="Import a PDF as formatted blog content.",
+)
+async def import_blog_pdf(
+    controller: BlogControllerDep,
+    file: UploadFile = File(...),
+) -> BlogPdfImportResponse:
+    return await controller.import_pdf(file)
 
 
 @router.get(
