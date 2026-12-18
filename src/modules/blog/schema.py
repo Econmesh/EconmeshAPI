@@ -127,6 +127,10 @@ class BlogPostExistsResponse(APIModel):
     has_posts: bool
 
 
+class BlogPdfImportResponse(APIModel):
+    content: dict[str, Any]
+
+
 class BlogAdminListParams(APIModel):
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=20, ge=1, le=100)
