@@ -53,6 +53,8 @@ def test_round_robin_picks_lowest_position_and_skips_unavailable() -> None:
     chosen = next_in_queue([unavailable, inactive, later, nxt])
     assert chosen is nxt
     assert next_in_queue([unavailable, inactive]) is None
+    admin = _candidate(position=0, role=Role.ADMIN)
+    assert next_in_queue([admin]) is admin
 
 
 def test_dmc_agent_permissions_exclude_admin_powers() -> None:
@@ -111,26 +113,6 @@ async def test_viewer_cannot_call_dmc_routes(app: FastAPI, client: AsyncClient) 
     try:
         response = await client.get(
             "/api/v1/dmc/dashboard",
-            headers={"Authorization": "Bearer fake-token"},
-        )
-        assert response.status_code == 403
-    finally:
-        app.dependency_overrides.clear()
-
-
-async def test_admin_cannot_use_agent_router(app: FastAPI, client: AsyncClient) -> None:
-    async def _override() -> CurrentUser:
-        return CurrentUser(
-            uid="firebase-admin",
-            email="admin@example.com",
-            role=Role.ADMIN,
-            email_verified=True,
-        )
-
-    app.dependency_overrides[get_current_user] = _override
-    try:
-        response = await client.get(
-            "/api/v1/dmc/companies",
             headers={"Authorization": "Bearer fake-token"},
         )
         assert response.status_code == 403
@@ -284,3 +266,107 @@ async def test_assign_rejects_non_dmc_ticket() -> None:
         await service.assign(
             ticket.id, agent_user_id=uuid4(), mode="manual", actor_user_id=uuid4()
         )
+
+
+async def test_assign_accepts_admin_operator() -> None:
+    admin_id = uuid4()
+    ticket = SupportTicketDocument(
+        source=SupportTicketSource.CONTACT_REQUEST,
+        interest=SupportContactInterest.DMC,
+        ticket_number=9,
+        subject="Contato DMC",
+    )
+    admin_doc = DmcAgentDocument(user_id=admin_id, available=True, queue_position=0)
+    user = AsyncMock()
+    user.id = admin_id
+    user.role = Role.ADMIN
+    user.is_active = True
+    user.email = "admin@example.com"
+    user.name = "Admin"
+
+    agents = AsyncMock()
+    agents.get_by_user_id = AsyncMock(return_value=admin_doc)
+    agents.update = AsyncMock(return_value=admin_doc)
+    tickets = AsyncMock()
+    tickets.get_by_id = AsyncMock(return_value=ticket)
+
+    async def _update(_ticket_id, fields):
+        ticket.assigned_agent_id = fields["assigned_agent_id"]
+        return ticket
+
+    tickets.update = AsyncMock(side_effect=_update)
+    messages = AsyncMock()
+    messages.create = AsyncMock()
+    service = DmcAssignmentService(
+        agents=agents,
+        auth=AsyncMock(),
+        tickets=tickets,
+        settings=AsyncMock(),
+        notifications=AsyncMock(),
+        audit=AsyncMock(),
+        messages=messages,
+    )
+    service._auth.get_by_id = AsyncMock(return_value=user)
+
+    updated = await service.assign(
+        ticket.id, agent_user_id=admin_id, mode="manual", actor_user_id=admin_id
+    )
+    assert updated.assigned_agent_id == admin_id
+    messages.create.assert_awaited()
+    event = messages.create.await_args.args[0]
+    assert event.message_type.value == "system_event"
+    assert "assumiu" in event.body
+
+
+async def test_unassign_clears_agent_and_records_history() -> None:
+    agent_id = uuid4()
+    actor_id = uuid4()
+    ticket = SupportTicketDocument(
+        source=SupportTicketSource.CONTACT_REQUEST,
+        interest=SupportContactInterest.DMC,
+        ticket_number=10,
+        subject="Contato DMC",
+        assigned_agent_id=agent_id,
+    )
+    previous = AsyncMock()
+    previous.id = agent_id
+    previous.name = "Agente A"
+    previous.email = "a@example.com"
+    actor = AsyncMock()
+    actor.id = actor_id
+    actor.name = "Admin"
+    actor.email = "admin@example.com"
+
+    tickets = AsyncMock()
+    tickets.get_by_id = AsyncMock(return_value=ticket)
+
+    async def _update(_ticket_id, fields):
+        ticket.assigned_agent_id = fields["assigned_agent_id"]
+        return ticket
+
+    tickets.update = AsyncMock(side_effect=_update)
+    audit = AsyncMock()
+    messages = AsyncMock()
+    service = DmcAssignmentService(
+        agents=AsyncMock(),
+        auth=AsyncMock(),
+        tickets=tickets,
+        settings=AsyncMock(),
+        notifications=AsyncMock(),
+        audit=audit,
+        messages=messages,
+    )
+
+    async def _get_user(user_id):
+        if user_id == actor_id:
+            return actor
+        if user_id == agent_id:
+            return previous
+        return None
+
+    service._auth.get_by_id = AsyncMock(side_effect=_get_user)
+    updated = await service.unassign(ticket.id, actor_user_id=actor_id)
+    assert updated.assigned_agent_id is None
+    assert audit.record.await_args.args[0] == AuditAction.TICKET_UNASSIGNED
+    messages.create.assert_awaited()
+    assert "desatribuiu" in messages.create.await_args.args[0].body

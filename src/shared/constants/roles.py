@@ -25,5 +25,12 @@ DEFAULT_ROLE: Role = Role.VIEWER
 # Roles allowed to sign in to the administrative panel.
 PANEL_ROLES: frozenset[Role] = frozenset({Role.ADMIN, Role.DMC_AGENT})
 
+# Every admin is also a DMC agent; dedicated agents keep the dmc_agent role.
+DMC_OPERATOR_ROLES: frozenset[Role] = frozenset({Role.ADMIN, Role.DMC_AGENT})
 
-__all__ = ["DEFAULT_ROLE", "PANEL_ROLES", "Role"]
+
+def is_dmc_operator(role: Role) -> bool:
+    return role in DMC_OPERATOR_ROLES
+
+
+__all__ = ["DEFAULT_ROLE", "DMC_OPERATOR_ROLES", "PANEL_ROLES", "Role", "is_dmc_operator"]

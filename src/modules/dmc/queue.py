@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from src.shared.constants.roles import Role
+from src.shared.constants.roles import Role, is_dmc_operator
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,7 +29,7 @@ def next_in_queue(candidates: list[QueueCandidate]) -> QueueCandidate | None:
         for candidate in candidates
         if candidate.available
         and candidate.is_active
-        and candidate.role == Role.DMC_AGENT
+        and is_dmc_operator(candidate.role)
     ]
     if not eligible:
         return None

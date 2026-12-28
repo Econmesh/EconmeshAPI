@@ -12,6 +12,7 @@ from src.modules.companies.schema import CompanyAddressResponse
 from src.modules.dmc.model import DmcConversationAuthorRole, PortfolioSource
 from src.modules.platform_settings.model import DmcAssignmentMode
 from src.modules.support.model import SupportTicketStatus
+from src.shared.constants.roles import Role
 from src.shared.schemas.base import APIModel
 
 
@@ -31,6 +32,7 @@ class DmcTicketSummary(APIModel):
     visitor_email: str | None = None
     phone: str | None = None
     position: str | None = None
+    address: str | None = None
     user_id: UUID | None = None
     company_id: UUID | None = None
     assigned_agent_id: UUID | None = None
@@ -161,6 +163,7 @@ class DmcQueueAgent(APIModel):
     user_id: UUID
     name: str | None = None
     email: str | None = None
+    role: Role = Role.DMC_AGENT
     is_active: bool
     available: bool
     queue_position: int

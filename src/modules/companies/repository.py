@@ -90,6 +90,14 @@ class CompaniesRepository:
         docs = await cursor.to_list(length=limit)
         return [CompanyDocument.model_validate(doc) for doc in docs]
 
+    async def list_active(
+        self, *, include_pre_registered: bool = True
+    ) -> list[CompanyDocument]:
+        query: dict = {"is_active": True} if include_pre_registered else dict(_COMPLETE_ACTIVE)
+        cursor = self._collection.find(query).sort("legal_name", ASCENDING)
+        docs = await cursor.to_list(length=None)
+        return [CompanyDocument.model_validate(doc) for doc in docs]
+
     async def count_all(self, *, include_pre_registered: bool = True) -> int:
         query: dict = {"is_active": True} if include_pre_registered else dict(_COMPLETE_ACTIVE)
         return await self._collection.count_documents(query)

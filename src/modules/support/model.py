@@ -13,6 +13,8 @@ from src.shared.schemas.base import DomainDocument
 
 # Sentinel author id for messages sent by unauthenticated site visitors.
 VISITOR_AUTHOR_ID = UUID("00000000-0000-0000-0000-000000000001")
+# Sentinel author id for assignment history and other staff-only system events.
+SYSTEM_AUTHOR_ID = UUID("00000000-0000-0000-0000-000000000002")
 
 
 class SupportTicketStatus(StrEnum):
@@ -38,6 +40,7 @@ class SupportAuthorRole(StrEnum):
     ADMIN = "admin"
     VISITOR = "visitor"
     DMC_AGENT = "dmc_agent"
+    SYSTEM = "system"
 
 
 class SupportMessageType(StrEnum):
@@ -45,6 +48,7 @@ class SupportMessageType(StrEnum):
     ADMIN_REPLY = "admin_reply"
     AGENT_REPLY = "agent_reply"
     INTERNAL_NOTE = "internal_note"
+    SYSTEM_EVENT = "system_event"
 
 
 VISITOR_TICKET_SOURCES = frozenset(
@@ -91,6 +95,7 @@ class SupportMessageDocument(DomainDocument):
 
 
 __all__ = [
+    "SYSTEM_AUTHOR_ID",
     "VISITOR_AUTHOR_ID",
     "VISITOR_TICKET_SOURCES",
     "SupportAuthorRole",

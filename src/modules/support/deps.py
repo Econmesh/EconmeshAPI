@@ -38,6 +38,7 @@ def build_support_service(db: AsyncDatabase, redis_client: Redis) -> SupportServ
         settings=get_settings(),
     )
     from src.modules.dmc.deps import build_assignment_service
+    from src.modules.dmc.repository import AuditEventsRepository
 
     assignment = build_assignment_service(db, redis_client)
     return SupportService(
@@ -48,6 +49,7 @@ def build_support_service(db: AsyncDatabase, redis_client: Redis) -> SupportServ
         notifications=notifications,
         presence=presence,
         on_dmc_ticket=assignment.handle_new_ticket,
+        audit_events=AuditEventsRepository(db),
     )
 
 

@@ -126,6 +126,7 @@ class SupportService:
         notifications: SupportNotificationService,
         presence: PresenceService,
         on_dmc_ticket: OnDmcTicket | None = None,
+        audit_events: object | None = None,
     ) -> None:
         self._tickets = tickets_repo
         self._messages = messages_repo
@@ -134,6 +135,7 @@ class SupportService:
         self._notifications = notifications
         self._presence = presence
         self._on_dmc_ticket = on_dmc_ticket
+        self._audit_events = audit_events
 
     async def _resolve_user_id(self, firebase_uid: str) -> UUID:
         user = await self._auth.get_by_firebase_uid(firebase_uid)
@@ -659,6 +661,21 @@ class SupportService:
             raise NotFoundError("Ticket not found.")
         messages = await self._messages.list_by_ticket(ticket_id, user_visible_only=False)
         items = await self._resolve_message_author_names(messages, ticket)
+        from src.modules.dmc.history import merge_assignment_history
+        from src.modules.dmc.repository import AuditEventsRepository
+
+        audit_repo = (
+            self._audit_events
+            if isinstance(self._audit_events, AuditEventsRepository)
+            else None
+        )
+        items = await merge_assignment_history(
+            ticket=ticket,
+            messages=messages,
+            responses=items,
+            audit_events=audit_repo,
+            auth=self._auth,
+        )
         return SupportMessageListResponse(items=items, total=len(items))
 
     async def _resolve_message_author_names(
@@ -669,7 +686,7 @@ class SupportService:
         author_ids = [
             m.author_id
             for m in messages
-            if m.author_role != SupportAuthorRole.VISITOR
+            if m.author_role not in {SupportAuthorRole.VISITOR, SupportAuthorRole.SYSTEM}
         ]
         users = await self._auth.get_by_ids(author_ids)
         name_map = {u.id: (u.name or u.email) for u in users}
@@ -686,6 +703,8 @@ class SupportService:
                         ),
                     )
                 )
+            elif message.author_role == SupportAuthorRole.SYSTEM:
+                items.append(_message_to_response(message, author_name="Sistema"))
             else:
                 items.append(
                     _message_to_response(

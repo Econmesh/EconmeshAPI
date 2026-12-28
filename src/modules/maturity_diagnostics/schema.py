@@ -20,6 +20,18 @@ from src.shared.schemas.base import APIModel
 
 class DiagnosticCreate(APIModel):
     company_id: UUID
+    ticket_id: UUID | None = None
+
+
+class DiagnosticUnregisteredCreate(APIModel):
+    """Inicia diagnóstico de empresa ainda sem cadastro (pré-cadastro + diagnóstico)."""
+
+    legal_name: str = Field(..., min_length=2, max_length=200)
+    tax_id: str = Field(..., min_length=14, max_length=20)
+    email: str | None = Field(default=None, max_length=254)
+    phone: str | None = Field(default=None, max_length=30)
+    legal_representative: str | None = Field(default=None, max_length=200)
+    ticket_id: UUID | None = None
 
 
 class AnswerInput(APIModel):
@@ -106,6 +118,7 @@ class DiagnosticCompanyItem(APIModel):
     city: str | None = None
     state: str | None = None
     registration_status: CompanyRegistrationStatus
+    in_portfolio: bool = True
     open_diagnostic: DiagnosticSummary | None = None
     #: O diagnóstico aberto pertence a outro agente (somente leitura).
     open_by_other_agent: bool = False
@@ -117,7 +130,30 @@ class DiagnosticCompanyListResponse(APIModel):
     total: int
 
 
+class DiagnosticAssignmentItem(APIModel):
+    ticket_id: UUID
+    ticket_number: int
+    subject: str
+    status: str
+    company_name: str | None = None
+    company_id: UUID | None = None
+    visitor_name: str | None = None
+    visitor_email: str | None = None
+    phone: str | None = None
+    registered: bool = False
+    open_diagnostic: DiagnosticSummary | None = None
+    open_by_other_agent: bool = False
+
+
+class DiagnosticAssignmentListResponse(APIModel):
+    items: list[DiagnosticAssignmentItem]
+    total: int
+
+
 __all__ = [
+    "DiagnosticAssignmentItem",
+    "DiagnosticAssignmentListResponse",
+    "DiagnosticUnregisteredCreate",
     "AnswerInput",
     "DiagnosticCompanyItem",
     "DiagnosticCompanyListResponse",
