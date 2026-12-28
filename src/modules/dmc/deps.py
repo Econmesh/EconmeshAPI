@@ -62,6 +62,7 @@ def build_assignment_service(db: AsyncDatabase, redis_client: Redis) -> DmcAssig
         settings=PlatformSettingsRepository(db),
         notifications=build_support_notifications(db, redis_client),
         audit=AuditLog(AuditEventsRepository(db)),
+        messages=SupportMessagesRepository(db),
     )
 
 
@@ -99,6 +100,7 @@ def build_agent_service(db: AsyncDatabase, redis_client: Redis) -> DmcAgentServi
         diagnostics=MaturityDiagnosticsRepository(db),
         notification_realtime=NotificationRealtimePublisher(redis_client),
         support_realtime=SupportRealtimePublisher(redis_client),
+        audit_events=AuditEventsRepository(db),
     )
 
 

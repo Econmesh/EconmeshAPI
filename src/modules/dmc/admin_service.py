@@ -33,7 +33,7 @@ from src.modules.platform_settings.model import DmcAssignmentMode
 from src.modules.platform_settings.repository import PlatformSettingsRepository
 from src.modules.support.model import SupportTicketStatus
 from src.modules.support.repository import SupportTicketsRepository
-from src.shared.constants.roles import Role
+from src.shared.constants.roles import DMC_OPERATOR_ROLES, Role, is_dmc_operator
 
 
 class DmcAdminService:
@@ -63,6 +63,7 @@ class DmcAdminService:
         self._audit_events = audit_events
 
     async def queue(self) -> DmcQueueResponse:
+        await self._ensure_operator_profiles()
         settings = await self._settings.get_or_create()
         rows = await self._queue_rows()
         candidate = next_in_queue(await self._assignment.candidates())
@@ -91,8 +92,8 @@ class DmcAdminService:
 
     async def reorder(self, agent_user_ids: list[UUID], *, actor_firebase_uid: str) -> DmcQueueResponse:
         actor = await self._actor(actor_firebase_uid)
-        existing = await self._agents.list_ordered()
-        existing_ids = [agent.user_id for agent in existing]
+        await self._ensure_operator_profiles()
+        existing_ids = [row.user_id for row in await self._queue_rows()]
         if sorted(existing_ids, key=str) != sorted(agent_user_ids, key=str):
             raise ValidationAppError("Queue reorder must include every DMC agent exactly once.")
         before = [str(user_id) for user_id in existing_ids]
@@ -131,6 +132,7 @@ class DmcAdminService:
                 user_id=agent_user.id,
                 name=agent_user.name,
                 email=str(agent_user.email) if agent_user.email else None,
+                role=agent_user.role,
                 is_active=agent_user.is_active,
                 available=updated.available,
                 queue_position=updated.queue_position,
@@ -268,6 +270,18 @@ class DmcAdminService:
         )
         return await self.list_agent_tickets(agent_user_id, page=1, page_size=20)
 
+    async def unassign_ticket(
+        self, ticket_id: UUID, *, actor_firebase_uid: str
+    ) -> DmcTicketListResponse:
+        actor = await self._actor(actor_firebase_uid)
+        ticket = await self._assignment.unassign(ticket_id, actor_user_id=actor.id)
+        return DmcTicketListResponse(
+            items=[_ticket_summary(ticket)],
+            total=1,
+            page=1,
+            page_size=1,
+        )
+
     async def audit_log(self, *, limit: int = 100) -> AuditEventListResponse:
         docs = await self._audit_events.list_recent(limit=limit)
         items = [
@@ -294,7 +308,7 @@ class DmcAdminService:
         previous_active: bool | None,
     ) -> None:
         """Create or update the DMC agent record when an admin changes the user."""
-        if user.role == Role.DMC_AGENT:
+        if is_dmc_operator(user.role):
             existing = await self._agents.get_by_user_id(user.id)
             if existing is None:
                 position = await self._agents.next_queue_position()
@@ -311,29 +325,31 @@ class DmcAdminService:
                     resource_type="dmc_agent",
                     resource_id=user.id,
                     actor_user_id=actor_user_id,
-                    after={"role": Role.DMC_AGENT.value, "available": True},
+                    after={"role": user.role.value, "available": True},
                 )
-            elif previous_role is not None and previous_role != Role.DMC_AGENT:
+            elif previous_role is not None and previous_role != user.role:
+                if existing.available is False:
+                    await self._agents.update(user.id, {"available": True})
                 await self._audit.record(
                     AuditAction.AGENT_ROLE_CHANGED,
                     resource_type="dmc_agent",
                     resource_id=user.id,
                     actor_user_id=actor_user_id,
                     before={"role": previous_role.value},
-                    after={"role": Role.DMC_AGENT.value},
+                    after={"role": user.role.value},
                 )
-        elif previous_role == Role.DMC_AGENT:
+        elif previous_role is not None and is_dmc_operator(previous_role):
             await self._agents.update(user.id, {"available": False})
             await self._audit.record(
                 AuditAction.AGENT_ROLE_CHANGED,
                 resource_type="dmc_agent",
                 resource_id=user.id,
                 actor_user_id=actor_user_id,
-                before={"role": Role.DMC_AGENT.value},
+                before={"role": previous_role.value},
                 after={"role": user.role.value, "available": False},
             )
 
-        if user.role == Role.DMC_AGENT and previous_active is not None and previous_active != user.is_active:
+        if is_dmc_operator(user.role) and previous_active is not None and previous_active != user.is_active:
             await self._audit.record(
                 AuditAction.AGENT_ACTIVATED if user.is_active else AuditAction.AGENT_DEACTIVATED,
                 resource_type="dmc_agent",
@@ -343,6 +359,19 @@ class DmcAdminService:
                 after={"is_active": user.is_active},
             )
 
+    async def _ensure_operator_profiles(self) -> None:
+        operators = await self._auth.list_by_roles(list(DMC_OPERATOR_ROLES))
+        for user in operators:
+            existing = await self._agents.get_by_user_id(user.id)
+            if existing is None:
+                await self._agents.create(
+                    DmcAgentDocument(
+                        user_id=user.id,
+                        available=user.is_active,
+                        queue_position=await self._agents.next_queue_position(),
+                    )
+                )
+
     async def _queue_rows(self) -> list[DmcQueueAgent]:
         agents = await self._agents.list_ordered()
         users = await self._auth.get_by_ids([agent.user_id for agent in agents])
@@ -350,7 +379,7 @@ class DmcAdminService:
         rows: list[DmcQueueAgent] = []
         for agent in agents:
             user = by_id.get(agent.user_id)
-            if user is None or user.role != Role.DMC_AGENT:
+            if user is None or not is_dmc_operator(user.role):
                 continue
             open_count = await self._tickets.count_for_agent(
                 agent.user_id, status=SupportTicketStatus.OPEN
@@ -363,6 +392,7 @@ class DmcAdminService:
                     user_id=user.id,
                     name=user.name,
                     email=str(user.email) if user.email else None,
+                    role=user.role,
                     is_active=user.is_active,
                     available=agent.available,
                     queue_position=agent.queue_position,
@@ -371,12 +401,22 @@ class DmcAdminService:
                     last_assigned_at=agent.last_assigned_at,
                 )
             )
-        return rows
+        agents_first = [row for row in rows if row.role != Role.ADMIN]
+        admins = [row for row in rows if row.role == Role.ADMIN]
+        return [*agents_first, *admins]
 
     async def _require_agent_user(self, user_id: UUID) -> UserDocument:
         user = await self._auth.get_by_id(user_id)
-        if user is None or user.role != Role.DMC_AGENT:
+        if user is None or not is_dmc_operator(user.role):
             raise NotFoundError("DMC agent not found.")
+        if await self._agents.get_by_user_id(user.id) is None:
+            await self._agents.create(
+                DmcAgentDocument(
+                    user_id=user.id,
+                    available=user.is_active,
+                    queue_position=await self._agents.next_queue_position(),
+                )
+            )
         return user
 
     async def _actor(self, firebase_uid: str) -> UserDocument:

@@ -1,4 +1,4 @@
-"""Routes available to a DMC agent. Administrators use /admin/dmc instead."""
+"""Routes available to DMC operators (dedicated agents and administrators)."""
 
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 router = APIRouter(
     prefix="/dmc",
     tags=["dmc"],
-    dependencies=[Depends(require_role(Role.DMC_AGENT))],
+    dependencies=[Depends(require_role(Role.ADMIN, Role.DMC_AGENT))],
 )
 
 

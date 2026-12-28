@@ -31,6 +31,7 @@ from src.modules.dmc.model import (
     PortfolioSource,
 )
 from src.modules.dmc.repository import (
+    AuditEventsRepository,
     DmcConversationMessagesRepository,
     DmcPortfolioRepository,
     DmcConversationsRepository,
@@ -109,6 +110,7 @@ class DmcAgentService:
         diagnostics: MaturityDiagnosticsRepository | None = None,
         notification_realtime: NotificationRealtimePublisher | None = None,
         support_realtime: SupportRealtimePublisher | None = None,
+        audit_events: AuditEventsRepository | None = None,
     ) -> None:
         self._portfolio = portfolio
         self._diagnostics = diagnostics
@@ -126,6 +128,7 @@ class DmcAgentService:
         self._audit = audit
         self._notification_realtime = notification_realtime
         self._support_realtime = support_realtime
+        self._audit_events = audit_events
 
     async def _agent(self, firebase_uid: str) -> UserDocument:
         user = await self._auth.get_by_firebase_uid(firebase_uid)
@@ -816,7 +819,8 @@ class DmcAgentService:
             [
                 message.author_id
                 for message in messages
-                if message.author_role != SupportAuthorRole.VISITOR
+                if message.author_role
+                not in {SupportAuthorRole.VISITOR, SupportAuthorRole.SYSTEM}
             ]
         )
         names = {user.id: (user.name or user.email) for user in authors}
@@ -824,6 +828,8 @@ class DmcAgentService:
         for message in messages:
             if message.author_role == SupportAuthorRole.VISITOR:
                 author_name = ticket.visitor_name or ticket.visitor_email or "Visitante"
+            elif message.author_role == SupportAuthorRole.SYSTEM:
+                author_name = "Sistema"
             else:
                 author_name = names.get(message.author_id)
             items.append(
@@ -906,6 +912,7 @@ def _ticket_summary(ticket: SupportTicketDocument) -> DmcTicketSummary:
         visitor_email=ticket.visitor_email,
         phone=ticket.phone,
         position=ticket.position,
+        address=ticket.address,
         user_id=ticket.user_id,
         company_id=ticket.company_id,
         assigned_agent_id=ticket.assigned_agent_id,

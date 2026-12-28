@@ -180,6 +180,19 @@ async def assign_ticket(
     )
 
 
+@router.post(
+    "/tickets/{ticket_id}/unassign",
+    response_model=DmcTicketListResponse,
+    dependencies=[Depends(require_permission(Permission.SUPPORT_ASSIGN))],
+)
+async def unassign_ticket(
+    ticket_id: UUID,
+    service: ServiceDep,
+    current_user: CurrentUserDep,
+) -> DmcTicketListResponse:
+    return await service.unassign_ticket(ticket_id, actor_firebase_uid=current_user.uid)
+
+
 @router.get(
     "/audit",
     response_model=AuditEventListResponse,

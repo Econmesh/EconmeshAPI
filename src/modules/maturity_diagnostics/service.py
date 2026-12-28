@@ -1,9 +1,9 @@
 """Regras de negócio do Diagnóstico de Maturidade Circular (DMC).
 
 Autorização: o escopo do agente (carteira) é sempre carregado do banco via
-``ScopeService`` — nunca a partir de ids enviados pelo cliente. Um agente só
-cria/vê/edita diagnósticos de empresas da sua carteira e, para diagnósticos
-existentes, somente os que estão sob sua responsabilidade.
+``ScopeService`` — nunca a partir de ids enviados pelo cliente. Um agente
+cria diagnósticos de empresas da sua carteira ou ainda sem nenhum agente e,
+para diagnósticos existentes, somente os que estão sob sua responsabilidade.
 """
 
 from __future__ import annotations
@@ -16,7 +16,13 @@ from src.core.exceptions import ConflictError, ForbiddenError, NotFoundError, Va
 from src.core.logging import get_logger
 from src.modules.auth.model import UserDocument
 from src.modules.auth.repository import AuthRepository
-from src.modules.companies.model import CompanyDocument
+from src.modules.companies.model import (
+    CompanyDocument,
+    CompanyRegistrationStatus,
+)
+from src.modules.companies.repository import CompaniesRepository
+from src.modules.dmc.model import DmcPortfolioLinkDocument, PortfolioSource
+from src.modules.dmc.repository import DmcPortfolioRepository
 from src.modules.dmc.audit import AuditLog
 from src.modules.dmc.scope import PortfolioScope, ScopeService
 from src.modules.maturity_diagnostics.catalog import (
@@ -52,9 +58,12 @@ from src.modules.maturity_diagnostics.report_schema import MaturityReport
 from src.modules.maturity_diagnostics.report_service import DiagnosticReportService
 from src.modules.maturity_diagnostics.repository import MaturityDiagnosticsRepository
 from src.modules.maturity_diagnostics.schema import (
+    DiagnosticAssignmentItem,
+    DiagnosticAssignmentListResponse,
     DiagnosticCompanyItem,
     DiagnosticCompanyListResponse,
     DiagnosticDetail,
+    DiagnosticUnregisteredCreate,
     DiagnosticListResponse,
     DiagnosticSummary,
     ItemCreate,
@@ -63,6 +72,8 @@ from src.modules.maturity_diagnostics.schema import (
     ResponseOut,
     SaveResponsesRequest,
 )
+from src.modules.support.model import SupportContactInterest
+from src.modules.support.repository import SupportTicketsRepository
 from src.modules.users.repository import UsersRepository
 from src.shared.utils.time import utcnow
 
@@ -87,6 +98,9 @@ class MaturityDiagnosticsService:
         scope: ScopeService,
         audit: AuditLog | None = None,
         catalog: Catalog | None = None,
+        companies: CompaniesRepository | None = None,
+        portfolio: DmcPortfolioRepository | None = None,
+        tickets: SupportTicketsRepository | None = None,
     ) -> None:
         self._repo = repository
         self._auth = auth
@@ -94,6 +108,9 @@ class MaturityDiagnosticsService:
         self._scope = scope
         self._audit = audit
         self._catalog = catalog or get_catalog()
+        self._companies = companies
+        self._portfolio = portfolio
+        self._tickets = tickets
 
     # ------------------------------------------------------------- contexto
     async def _context(self, firebase_uid: str) -> tuple[UserDocument, PortfolioScope]:
@@ -109,7 +126,9 @@ class MaturityDiagnosticsService:
         diagnostic = await self._repo.get(diagnostic_id)
         if diagnostic is None:
             raise NotFoundError("Diagnostic not found.", code="diagnostic_not_found")
-        company = scope.require_company(diagnostic.company_id)
+        company = scope.companies.get(diagnostic.company_id)
+        if company is None:
+            company = await self._company_if_accessible(agent.id, diagnostic.company_id, scope)
         if diagnostic.agent_user_id != agent.id:
             raise ForbiddenError(
                 "This diagnostic belongs to another DMC agent.",
@@ -147,9 +166,11 @@ class MaturityDiagnosticsService:
 
     async def list_companies(self, firebase_uid: str) -> DiagnosticCompanyListResponse:
         agent, scope = await self._context(firebase_uid)
-        company_ids = [
+        portfolio_ids = [
             link.company_id for link in scope.links if link.company_id in scope.companies
         ]
+        companies_by_id = dict(scope.companies)
+        company_ids = portfolio_ids
         diagnostics = await self._repo.list_for_companies(company_ids)
         by_company: dict[UUID, list[MaturityDiagnosticDocument]] = {}
         for diagnostic in diagnostics:
@@ -157,7 +178,7 @@ class MaturityDiagnosticsService:
 
         items: list[DiagnosticCompanyItem] = []
         for company_id in company_ids:
-            company = scope.companies[company_id]
+            company = companies_by_id[company_id]
             history = by_company.get(company_id, [])
             open_diag = next((d for d in history if d.is_open), None)
             completed = [
@@ -176,6 +197,7 @@ class MaturityDiagnosticsService:
                     city=address.city if address else None,
                     state=address.state if address else None,
                     registration_status=company.registration_status,
+                    in_portfolio=company_id in scope.company_ids,
                     open_diagnostic=(
                         self._summary(open_diag, company)
                         if open_diag is not None and open_diag.agent_user_id == agent.id
@@ -188,6 +210,50 @@ class MaturityDiagnosticsService:
                 )
             )
         return DiagnosticCompanyListResponse(items=items, total=len(items))
+
+    async def list_assignments(self, firebase_uid: str) -> DiagnosticAssignmentListResponse:
+        agent, _scope = await self._context(firebase_uid)
+        if self._tickets is None:
+            return DiagnosticAssignmentListResponse(items=[], total=0)
+        tickets = await self._tickets.list_for_agent(agent.id, skip=0, limit=200)
+        company_ids = [ticket.company_id for ticket in tickets if ticket.company_id is not None]
+        diagnostics = await self._repo.list_for_companies(company_ids) if company_ids else []
+        by_company: dict[UUID, list[MaturityDiagnosticDocument]] = {}
+        for diagnostic in diagnostics:
+            by_company.setdefault(diagnostic.company_id, []).append(diagnostic)
+        companies = (
+            await self._companies.get_many(company_ids)
+            if self._companies is not None and company_ids
+            else {}
+        )
+        items: list[DiagnosticAssignmentItem] = []
+        for ticket in tickets:
+            company = companies.get(ticket.company_id) if ticket.company_id else None
+            history = by_company.get(ticket.company_id, []) if ticket.company_id else []
+            open_diag = next((doc for doc in history if doc.is_open), None)
+            items.append(
+                DiagnosticAssignmentItem(
+                    ticket_id=ticket.id,
+                    ticket_number=ticket.ticket_number,
+                    subject=ticket.subject,
+                    status=ticket.status.value,
+                    company_name=ticket.company or (company.legal_name if company else None),
+                    company_id=ticket.company_id,
+                    visitor_name=ticket.visitor_name,
+                    visitor_email=ticket.visitor_email,
+                    phone=ticket.phone,
+                    registered=company is not None,
+                    open_diagnostic=(
+                        self._summary(open_diag, company)
+                        if open_diag is not None and open_diag.agent_user_id == agent.id
+                        else None
+                    ),
+                    open_by_other_agent=(
+                        open_diag is not None and open_diag.agent_user_id != agent.id
+                    ),
+                )
+            )
+        return DiagnosticAssignmentListResponse(items=items, total=len(items))
 
     async def list_diagnostics(
         self,
@@ -218,11 +284,12 @@ class MaturityDiagnosticsService:
 
     # ------------------------------------------------------------- criação
     async def create(
-        self, firebase_uid: str, company_id: UUID
+        self, firebase_uid: str, company_id: UUID, *, ticket_id: UUID | None = None
     ) -> tuple[DiagnosticDetail, bool]:
         """Inicia (ou retoma) o diagnóstico. Retorna ``(detalhe, criado)``."""
         agent, scope = await self._context(firebase_uid)
-        company = scope.require_company(company_id)
+        company = await self._company_for_create(agent.id, company_id, scope)
+        await self._link_ticket(agent.id, ticket_id, company.id)
         existing = await self._repo.get_open_for_company(company.id)
         if existing is not None:
             if existing.agent_user_id != agent.id:
@@ -255,6 +322,92 @@ class MaturityDiagnosticsService:
             agent_user_id=str(agent.id),
         )
         return self._detail(created, company, agent), True
+
+    async def create_unregistered(
+        self, firebase_uid: str, payload: DiagnosticUnregisteredCreate
+    ) -> tuple[DiagnosticDetail, bool]:
+        if self._companies is None or self._portfolio is None:
+            raise ValidationAppError("Company registration is unavailable.")
+        agent, _scope = await self._context(firebase_uid)
+        tax_id = "".join(ch for ch in payload.tax_id if ch.isdigit())
+        if len(tax_id) != 14:
+            raise ValidationAppError("CNPJ inválido.", code="invalid_tax_id")
+        existing = await self._companies.get_by_tax_id("BR", tax_id)
+        if existing is not None:
+            detail, created = await self.create(
+                firebase_uid, existing.id, ticket_id=payload.ticket_id
+            )
+            return detail, created
+        company = await self._companies.create(
+            CompanyDocument(
+                owner_user_id=None,
+                registration_status=CompanyRegistrationStatus.PRE_REGISTERED,
+                legal_name=payload.legal_name.strip(),
+                tax_id=tax_id,
+                email=payload.email,
+                phone=payload.phone,
+                legal_representative=payload.legal_representative,
+            )
+        )
+        await self._portfolio.create(
+            DmcPortfolioLinkDocument(
+                agent_user_id=agent.id,
+                company_id=company.id,
+                source=PortfolioSource.REGISTERED,
+                linked_by=agent.id,
+            )
+        )
+        await self._link_ticket(agent.id, payload.ticket_id, company.id)
+        return await self.create(firebase_uid, company.id, ticket_id=payload.ticket_id)
+
+    async def _link_ticket(
+        self, agent_id: UUID, ticket_id: UUID | None, company_id: UUID
+    ) -> None:
+        if ticket_id is None or self._tickets is None:
+            return
+        ticket = await self._tickets.get_by_id(ticket_id)
+        if ticket is None or ticket.interest != SupportContactInterest.DMC:
+            raise NotFoundError("Ticket not found.")
+        if ticket.assigned_agent_id not in {None, agent_id}:
+            return
+        if ticket.company_id is None or ticket.company_id == company_id:
+            await self._tickets.update(ticket.id, {"company_id": company_id})
+
+    async def _company_if_accessible(
+        self, agent_id: UUID, company_id: UUID, scope: PortfolioScope
+    ) -> CompanyDocument:
+        if company_id in scope.companies:
+            return scope.companies[company_id]
+        company = await self._companies.get(company_id) if self._companies is not None else None
+        if company is None or not company.is_active:
+            raise NotFoundError("Company not found.", code="company_not_found")
+        return company
+
+    async def _company_for_create(
+        self, agent_id: UUID, company_id: UUID, scope: PortfolioScope
+    ) -> CompanyDocument:
+        if company_id in scope.companies:
+            return scope.companies[company_id]
+        if self._companies is None or self._portfolio is None:
+            return scope.require_company(company_id)
+        company = await self._companies.get(company_id)
+        if company is None or not company.is_active:
+            raise NotFoundError("Company not found.", code="company_not_found")
+        links = await self._portfolio.list_for_company(company_id)
+        if links:
+            raise ForbiddenError(
+                "This company is outside your portfolio.",
+                code="outside_scope",
+            )
+        await self._portfolio.create(
+            DmcPortfolioLinkDocument(
+                agent_user_id=agent_id,
+                company_id=company.id,
+                source=PortfolioSource.ASSIGNED,
+                linked_by=agent_id,
+            )
+        )
+        return company
 
     async def _registry_prefill(
         self, company: CompanyDocument, agent_id: UUID

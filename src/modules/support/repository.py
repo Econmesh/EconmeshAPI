@@ -29,6 +29,11 @@ _USER_VISIBLE_TYPES = [
     SupportMessageType.AGENT_REPLY.value,
 ]
 
+_STAFF_VISIBLE_TYPES = [
+    *_USER_VISIBLE_TYPES,
+    SupportMessageType.SYSTEM_EVENT.value,
+]
+
 _INTERNAL_SOURCE_QUERY: dict[str, Any] = {
     "$or": [
         {"source": SupportTicketSource.INTERNAL.value},
@@ -329,10 +334,13 @@ class SupportMessagesRepository:
         ticket_id: UUID,
         *,
         user_visible_only: bool = False,
+        staff_visible_only: bool = False,
     ) -> list[SupportMessageDocument]:
         query: dict[str, Any] = {"ticket_id": ticket_id}
         if user_visible_only:
             query["message_type"] = {"$in": _USER_VISIBLE_TYPES}
+        elif staff_visible_only:
+            query["message_type"] = {"$in": _STAFF_VISIBLE_TYPES}
         cursor = self._collection.find(query).sort("created_at", ASCENDING)
         docs = await cursor.to_list(length=None)
         return [SupportMessageDocument.model_validate(d) for d in docs]

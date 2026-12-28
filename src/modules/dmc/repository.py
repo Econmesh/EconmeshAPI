@@ -90,6 +90,16 @@ class DmcPortfolioRepository:
             [("company_id", ASCENDING)], name="ix_dmc_portfolio_company"
         )
 
+    async def list_for_company(self, company_id: UUID) -> list[DmcPortfolioLinkDocument]:
+        cursor = self._collection.find({"company_id": company_id})
+        docs = await cursor.to_list(length=None)
+        return [DmcPortfolioLinkDocument.model_validate(doc) for doc in docs]
+
+    async def list_assigned_company_ids(self) -> set[UUID]:
+        cursor = self._collection.find({}, projection={"company_id": 1})
+        docs = await cursor.to_list(length=None)
+        return {doc["company_id"] for doc in docs if doc.get("company_id") is not None}
+
     async def list_for_agent(self, agent_user_id: UUID) -> list[DmcPortfolioLinkDocument]:
         cursor = self._collection.find({"agent_user_id": agent_user_id}).sort(
             "created_at", DESCENDING
@@ -273,6 +283,15 @@ class AuditEventsRepository:
             .limit(limit)
         )
         docs = await cursor.to_list(length=limit)
+        return [AuditEventDocument.model_validate(doc) for doc in docs]
+
+    async def list_for_resource(
+        self, resource_type: str, resource_id: UUID | str
+    ) -> list[AuditEventDocument]:
+        cursor = self._collection.find(
+            {"resource_type": resource_type, "resource_id": str(resource_id)}
+        ).sort("created_at", ASCENDING)
+        docs = await cursor.to_list(length=None)
         return [AuditEventDocument.model_validate(doc) for doc in docs]
 
 

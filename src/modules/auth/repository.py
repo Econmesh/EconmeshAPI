@@ -152,6 +152,24 @@ class AuthRepository:
         docs = await cursor.to_list(length=None)
         return [UserDocument.model_validate(doc) for doc in docs]
 
+    async def list_by_roles(
+        self, roles: list[Role], *, active_only: bool = False
+    ) -> list[UserDocument]:
+        query: dict[str, object] = {"role": {"$in": [role.value for role in roles]}}
+        if active_only:
+            query["is_active"] = True
+        cursor = self._collection.find(query).sort("created_at", ASCENDING)
+        docs = await cursor.to_list(length=None)
+        items: list[UserDocument] = []
+        for doc in docs:
+            if doc.get("email") == "":
+                doc["email"] = None
+            try:
+                items.append(UserDocument.model_validate(doc))
+            except Exception:  # noqa: BLE001
+                continue
+        return items
+
     # -------------------------------------------------------------- mutations
     async def create_user(self, user: UserDocument) -> UserDocument:
         """Insert a fully-formed user document (used by the registration flow)."""

@@ -322,6 +322,7 @@ def test_scored_questions_match_specification() -> None:
 
 def test_dmc_agent_has_diagnostics_permission() -> None:
     assert role_has_permission(Role.DMC_AGENT, Permission.DIAGNOSTICS_MANAGE)
+    assert role_has_permission(Role.ADMIN, Permission.DIAGNOSTICS_MANAGE)
     assert not role_has_permission(Role.VIEWER, Permission.DIAGNOSTICS_MANAGE)
 
 
@@ -495,6 +496,54 @@ async def test_create_rejects_company_outside_portfolio() -> None:
     repo.create.assert_not_awaited()
 
 
+async def test_create_claims_unassigned_company() -> None:
+    assigned = _company()
+    free = _company(legal_name="Livre Ltda", tax_id="99888777000166")
+    service, repo, agent = _service(assigned)
+    companies = AsyncMock()
+    companies.get = AsyncMock(return_value=free)
+    companies.list_active = AsyncMock(return_value=[assigned, free])
+    portfolio = AsyncMock()
+    portfolio.list_for_company = AsyncMock(return_value=[])
+    portfolio.list_assigned_company_ids = AsyncMock(return_value={assigned.id})
+    portfolio.create = AsyncMock(side_effect=lambda doc: doc)
+    service._companies = companies
+    service._portfolio = portfolio
+
+    detail, created = await service.create("agent-uid", free.id)
+
+    assert created is True
+    assert detail.company_id == free.id
+    portfolio.create.assert_awaited()
+    link = portfolio.create.await_args.args[0]
+    assert link.agent_user_id == agent.id
+    assert link.company_id == free.id
+
+
+async def test_create_rejects_company_assigned_to_another_agent() -> None:
+    assigned = _company()
+    other = _company(legal_name="Outra Ltda", tax_id="55444333000122")
+    service, repo, _ = _service(assigned)
+    companies = AsyncMock()
+    companies.get = AsyncMock(return_value=other)
+    portfolio = AsyncMock()
+    portfolio.list_for_company = AsyncMock(
+        return_value=[
+            DmcPortfolioLinkDocument(
+                agent_user_id=uuid4(),
+                company_id=other.id,
+                source=PortfolioSource.ASSIGNED,
+            )
+        ]
+    )
+    service._companies = companies
+    service._portfolio = portfolio
+
+    with pytest.raises(ForbiddenError):
+        await service.create("agent-uid", other.id)
+    repo.create.assert_not_awaited()
+
+
 async def test_create_resumes_open_diagnostic_of_same_agent() -> None:
     company = _company()
     service, repo, agent = _service(company)
@@ -640,7 +689,7 @@ async def test_validate_step_reports_missing_required() -> None:
         await service.validate_step("agent-uid", diagnostic.id, "eixo_inexistente")
 
 
-async def test_routes_require_dmc_agent(app: FastAPI, client: AsyncClient) -> None:
+async def test_routes_allow_admin_and_dmc_agent(app: FastAPI, client: AsyncClient) -> None:
     from src.shared.dependencies.auth import CurrentUser, get_current_user
 
     async def _admin() -> CurrentUser:
@@ -651,7 +700,7 @@ async def test_routes_require_dmc_agent(app: FastAPI, client: AsyncClient) -> No
         response = await client.get(
             "/api/v1/dmc/diagnostics/catalog", headers={"Authorization": "Bearer x"}
         )
-        assert response.status_code == 403
+        assert response.status_code == 200
     finally:
         app.dependency_overrides.clear()
 

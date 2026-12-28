@@ -1,4 +1,4 @@
-"""Rotas do Diagnóstico de Maturidade Circular — exclusivas do Agente DMC."""
+"""Rotas do Diagnóstico de Maturidade Circular — agentes DMC e administradores."""
 
 from __future__ import annotations
 
@@ -17,14 +17,17 @@ from src.modules.maturity_diagnostics.model import DiagnosticStatus
 from src.modules.maturity_diagnostics.report_schema import MaturityReport
 from src.modules.maturity_diagnostics.repository import MaturityDiagnosticsRepository
 from src.modules.maturity_diagnostics.schema import (
+    DiagnosticAssignmentListResponse,
     DiagnosticCompanyListResponse,
     DiagnosticCreate,
     DiagnosticDetail,
     DiagnosticListResponse,
+    DiagnosticUnregisteredCreate,
     ItemCreate,
     ItemUpdate,
     SaveResponsesRequest,
 )
+from src.modules.support.repository import SupportTicketsRepository
 from src.modules.maturity_diagnostics.service import MaturityDiagnosticsService
 from src.modules.users.repository import UsersRepository
 from src.shared.constants.permissions import Permission
@@ -40,7 +43,7 @@ router = APIRouter(
     prefix="/dmc/diagnostics",
     tags=["dmc-diagnostics"],
     dependencies=[
-        Depends(require_role(Role.DMC_AGENT)),
+        Depends(require_role(Role.ADMIN, Role.DMC_AGENT)),
         Depends(require_permission(Permission.DIAGNOSTICS_MANAGE)),
     ],
 )
@@ -55,6 +58,9 @@ def build_service(db: Annotated["AsyncDatabase", Depends(get_db)]) -> MaturityDi
             DmcPortfolioRepository(db), CompaniesRepository(db), UsersRepository(db)
         ),
         audit=AuditLog(AuditEventsRepository(db)),
+        companies=CompaniesRepository(db),
+        portfolio=DmcPortfolioRepository(db),
+        tickets=SupportTicketsRepository(db),
     )
 
 
@@ -81,6 +87,35 @@ async def list_companies(
     return await service.list_companies(current_user.uid)
 
 
+@router.get(
+    "/assignments",
+    response_model=DiagnosticAssignmentListResponse,
+    summary="Solicitações DMC atribuídas ao agente, com o diagnóstico da empresa.",
+)
+async def list_assignments(
+    service: ServiceDep, current_user: CurrentUserDep
+) -> DiagnosticAssignmentListResponse:
+    return await service.list_assignments(current_user.uid)
+
+
+@router.post(
+    "/unregistered",
+    response_model=DiagnosticDetail,
+    status_code=status.HTTP_201_CREATED,
+    summary="Pré-cadastra uma empresa sem cadastro e inicia o diagnóstico.",
+)
+async def create_unregistered_diagnostic(
+    payload: DiagnosticUnregisteredCreate,
+    response: Response,
+    service: ServiceDep,
+    current_user: CurrentUserDep,
+) -> DiagnosticDetail:
+    detail, created = await service.create_unregistered(current_user.uid, payload)
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    return detail
+
+
 @router.get("", response_model=DiagnosticListResponse, summary="Diagnósticos do agente.")
 async def list_diagnostics(
     service: ServiceDep,
@@ -105,7 +140,9 @@ async def create_diagnostic(
     service: ServiceDep,
     current_user: CurrentUserDep,
 ) -> DiagnosticDetail:
-    detail, created = await service.create(current_user.uid, payload.company_id)
+    detail, created = await service.create(
+        current_user.uid, payload.company_id, ticket_id=payload.ticket_id
+    )
     if not created:
         response.status_code = status.HTTP_200_OK
     return detail
